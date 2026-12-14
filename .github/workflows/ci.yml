@@ -20,4 +20,4 @@ jobs:
       - name: Install package (base + dev)
         run: pip install -e ".[dev]"
       - name: Run tests (neural stage auto-skips without torch)
-        run: pytest tests/test_synthetic.py -v
+        run: pytest tests/ -v

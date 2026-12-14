@@ -42,6 +42,19 @@ def _check_cancel(cancel_check):
         raise Cancelled()
 
 
+def _validate_audio(y, sr, hf_start, comb_freq):
+    if not isinstance(y, np.ndarray) or y.ndim != 2 or 0 in y.shape:
+        raise ValueError("audio must be a non-empty array shaped (channels, samples)")
+    if not np.isfinite(y).all():
+        raise ValueError("audio must contain only finite samples")
+    if not np.isfinite(sr) or sr <= 0:
+        raise ValueError("sample rate must be positive and finite")
+    if not np.isfinite(hf_start) or hf_start <= 0:
+        raise ValueError("artifact band start must be positive and finite")
+    if not np.isfinite(comb_freq) or comb_freq <= 0:
+        raise ValueError("codec frame rate must be positive and finite")
+
+
 def load_audio(path, sr=None):
     y, sr = librosa.load(path, sr=sr, mono=False)
     if y.ndim == 1:
@@ -73,7 +86,9 @@ def _band_env(band, sr, decim=ENV_DECIM, cutoff=240.0):
     if n < decim * 2:
         return np.zeros(2), fs_d
     a_d = a[:n].reshape(-1, decim).mean(axis=1)
-    lp = sps.butter(4, cutoff, btype="lowpass", fs=fs_d, output="sos")
+    if len(a_d) <= 15:
+        return np.maximum(a_d, 0.0), fs_d
+    lp = sps.butter(4, min(cutoff, fs_d * 0.45), btype="lowpass", fs=fs_d, output="sos")
     env = sps.sosfiltfilt(lp, a_d)
     return np.maximum(env, 0.0), fs_d
 
@@ -95,6 +110,8 @@ def _robust_std_db(L):
 
 def _tone_likeness(S, hop, n_fft):
     lag = max(1, n_fft // hop)
+    if S.shape[1] <= lag:
+        return np.ones(S.shape[0])
     ph = np.angle(S)
     d = ph[:, lag:] - ph[:, :-lag]
     d = np.angle(np.exp(1j * d))
@@ -186,6 +203,7 @@ def detect_comb_freq(y, sr, hf_start=4000.0, fmin=10.0, fmax=125.0,
 
 
 def analyze(y, sr, n_fft=4096, hop=1024, hf_start=4000.0, comb_freq=75.0):
+    _validate_audio(y, sr, hf_start, comb_freq)
     mono = y.mean(axis=0)
     S_c = librosa.stft(mono, n_fft=n_fft, hop_length=hop, window="hann")
     S = np.abs(S_c)
@@ -228,6 +246,8 @@ def analyze(y, sr, n_fft=4096, hop=1024, hf_start=4000.0, comb_freq=75.0):
 def comb_notch(x, sr, hf_start, ripple_hz, strength, cancel_check=None,
                harmonics=(1.0, 2.0, 3.0)):
     k = float(np.clip(strength, 0.0, 1.0))
+    if k == 0:
+        return x
     edges = _log_band_edges(hf_start, sr)
     if not edges:
         return x
@@ -240,7 +260,7 @@ def comb_notch(x, sr, hf_start, ripple_hz, strength, cancel_check=None,
         sos = sps.butter(4, [lo, hi], btype="bandpass", fs=sr, output="sos")
         band = sps.sosfilt(sos, xh)
         env, fs_d = _band_env(band, sr)
-        if env.size < 8:
+        if env.size <= 21:
             out_hf += band
             continue
         g = np.ones_like(env)
@@ -264,6 +284,8 @@ def comb_notch(x, sr, hf_start, ripple_hz, strength, cancel_check=None,
 
 def unfreeze_frozen(S, freqs, strength, hf_start, hop=1024, n_fft=4096,
                     std_thresh=4.5, max_depth_db=9.0):
+    if strength <= 0:
+        return S
     mag = np.abs(S)
     L = 20.0 * np.log10(mag + EPS)
     std_db = _robust_std_db(L)
@@ -425,6 +447,9 @@ def process(y, sr, strength=0.6, hf_start=4000.0, comb_freq=75.0,
             cancel_check=None, compute_metrics=True,
             parallel_channels=True, status_cb=None, comb_score=None):
     _check_cancel(cancel_check)
+    _validate_audio(y, sr, hf_start, comb_freq)
+    if not np.isfinite(strength):
+        raise ValueError("strength must be finite")
     strength = float(np.clip(strength, 0.0, 1.0))
     metrics_in = None
     f_edge = None
@@ -432,7 +457,7 @@ def process(y, sr, strength=0.6, hf_start=4000.0, comb_freq=75.0,
         metrics_in, _ = analyze(y, sr, hf_start=hf_start, comb_freq=comb_freq)
         comb_score = metrics_in["comb_score"]
         f_edge = metrics_in["energy_edge_hz"]
-    do_comb = bool(use_comb and (comb_score is None or comb_score > 0.03))
+    do_comb = bool(strength > 0 and use_comb and (comb_score is None or comb_score > 0.03))
     if use_bandlimit and f_edge is None:
         f_edge = _energy_edge(y, sr)
 
@@ -446,7 +471,9 @@ def process(y, sr, strength=0.6, hf_start=4000.0, comb_freq=75.0,
             use_transient, use_echo_guard, use_demi, f_edge, use_bandlimit,
             cancel_check)
 
-    if parallel_channels and n_ch > 1 and y.shape[1] > sr // 2:
+    if strength == 0:
+        outs = [ch.copy() for ch in channels]
+    elif parallel_channels and n_ch > 1 and y.shape[1] > sr // 2:
         with ThreadPoolExecutor(max_workers=min(2, n_ch)) as ex:
             outs = list(ex.map(
                 lambda p: _process_channel(p[1], *args, status_cb,

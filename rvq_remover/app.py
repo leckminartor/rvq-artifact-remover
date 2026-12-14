@@ -173,7 +173,11 @@ def run_processing(path, strength, hf_start, comb_freq, neural_on, model_name,
         return
     _RUN["cancel"] = False
     yield reset_player, None, "Loading audio...", history_text, *buttons_off
-    y, sr = load_audio(path)
+    try:
+        y, sr = load_audio(path)
+    except Exception as exc:
+        yield reset_player, None, f"Error loading audio: {exc}", history_text, *buttons_on
+        return
     yield reset_player, None, ("Running DSP stages (comb, unfreeze, echo guard, "
                                "transient, de-metal, bandlimit)..."), history_text, *buttons_off
 
@@ -261,7 +265,7 @@ def run_processing(path, strength, hf_start, comb_freq, neural_on, model_name,
         "Metric                        Before    After\n"
         f"Frozen noise energy (HF):   {b['frozen_band_pct']*100:8.1f}%  {a['frozen_band_pct']*100:8.1f}%\n"
         f"Metallic flatness:          {b['metallic_flatness']:8.3f}  {a['metallic_flatness']:8.3f}\n"
-        f"Comb depth @75 Hz:          {b['comb_score']:8.3f}  {a['comb_score']:8.3f}\n"
+        f"Comb depth @{float(comb_freq):g} Hz: {b['comb_score']:8.3f}  {a['comb_score']:8.3f}\n"
         f"Energy edge:          {b['energy_edge_hz']:8.0f}Hz {a['energy_edge_hz']:8.0f}Hz"
         f"\n\nPipeline: DSP stages{neural_note}"
         f"\nOutput: {os.path.basename(out_path)}"
