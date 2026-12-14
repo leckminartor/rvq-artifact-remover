@@ -289,98 +289,556 @@ def cancel_run():
 def clear_output():
     return gr.update(value=None, key=next_audio_key())
 
-def build():
-    with gr.Blocks(title=f"{TITLE} v{__version__}") as demo:
-        gr.Markdown(
-            f"# {TITLE} v{__version__}\n"
-            f"{SUBTITLE}"
-        )
-        with gr.Row():
-            with gr.Column(scale=1):
-                audio_in = gr.Audio(label="Input (AI-generated audio)", type="filepath")
-                strength = gr.Slider(0, 100, value=60, step=5,
-                                     label="Processing strength")
-                hf_start = gr.Slider(2000, 8000, value=4000, step=500,
-                                     label="Artifact band start (Hz)")
-                comb_freq = gr.Number(value=75.0, precision=1,
-                                      label="Codec frame rate (Hz) - 75 = EnCodec, 50 = many SoundStream")
-                use_comb = gr.Checkbox(value=True, label="Comb-ripple flattener (frame-rate AM + harmonics)")
-                use_unfreeze = gr.Checkbox(value=True, label="Frozen-noise unfreezer + dither")
-                use_echo_guard = gr.Checkbox(value=True, label="Pre-echo guard (ghost echo before hits)")
-                use_transient = gr.Checkbox(value=True, label="Transient restoration")
-                use_demi = gr.Checkbox(value=True, label="De-metal: adaptive spectral gate (music-following noise)")
-                use_bandlimit = gr.Checkbox(value=True, label="Adaptive air-band roll-off")
-                gr.Markdown(
-                    "**AI neural stage** (Demucs separation + per-stem "
-                    "cleanup - best quality, heavy: first run downloads "
-                    "the model, several minutes on CPU per track)\n\n"
-                    + _neural_device_line()
-                )
-                neural_on = gr.Checkbox(value=False, label="Enable AI neural stage")
-                model_name = gr.Dropdown(
-                    choices=["htdemucs", "htdemucs_ft"],
-                    value="htdemucs",
-                    label="Model - htdemucs = faster, htdemucs_ft = best quality",
-                )
-                residual_pct = gr.Slider(0, 100, value=30, step=5,
-                                         label="Demucs residual retention (%) - "
-                                               "keeps room/pads, tames metallic HF")
-                btn_analyze = gr.Button("Analyze artifacts", variant="secondary")
-                gr.Markdown("*Analyze is optional and purely informational - "
-                            "processing performs its own internal analysis.*")
-                btn_process = gr.Button("Process / Remove artifacts", variant="primary")
-                btn_cancel = gr.Button("Cancel processing", variant="stop",
-                                       interactive=False)
-            with gr.Column(scale=2):
-                analysis_plot = gr.Plot(label="Analysis")
-                analysis_report = gr.Textbox(label="Artifact report", lines=5)
-                audio_out = gr.Audio(label="Processed output", type="filepath")
-                compare_plot = gr.Plot(label="Before / after")
-                process_report = gr.Textbox(label="Processing report", lines=6)
-                history_box = gr.Textbox(label="Run history (newest first - "
-                                               "player resets to 0:00 per run)",
-                                         lines=6, interactive=False)
+APP_CSS = r"""
+.gradio-container {
+    background: #f3f6fa !important;
+    color: #17243b !important;
+}
+#app-shell {
+    max-width: 1380px !important;
+    margin: 0 auto !important;
+    padding: 24px clamp(12px, 3vw, 34px) 36px !important;
+    gap: 16px !important;
+}
+#hero {
+    padding: 0 !important;
+    overflow: hidden !important;
+    border: 1px solid #243b56 !important;
+    border-radius: 18px !important;
+    background: #14273d !important;
+    box-shadow: 0 12px 30px rgba(21, 40, 63, 0.12) !important;
+}
+#hero .hero-inner {
+    padding: 25px 29px;
+    border-left: 4px solid #32b8b2;
+}
+#hero .hero-topline,
+#hero .brand,
+#hero .title-line {
+    display: flex;
+    align-items: center;
+}
+#hero .hero-topline {
+    justify-content: space-between;
+    gap: 18px;
+}
+#hero .brand {
+    gap: 14px;
+}
+#hero .brand-mark {
+    display: flex;
+    width: 42px;
+    height: 42px;
+    flex: 0 0 42px;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid rgba(113, 224, 216, 0.32);
+    border-radius: 13px;
+    background: rgba(50, 184, 178, 0.14);
+    color: #8ff0e7;
+    font-size: 1.15rem;
+    font-weight: 850;
+}
+#hero .eyebrow {
+    margin: 0 0 4px;
+    color: #9db1c7;
+    font-size: 0.68rem;
+    font-weight: 750;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+}
+#hero .title-line {
+    flex-wrap: wrap;
+    gap: 10px;
+}
+#hero h1 {
+    margin: 0 !important;
+    color: #f7fbff !important;
+    font-size: clamp(1.65rem, 3vw, 2.45rem) !important;
+    font-weight: 760 !important;
+    letter-spacing: -0.045em !important;
+    line-height: 1.15 !important;
+}
+#hero .version-badge {
+    padding: 4px 8px;
+    border: 1px solid rgba(183, 213, 238, 0.22);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    color: #c6d7e7;
+    font-size: 0.72rem;
+    font-weight: 650;
+}
+#hero .workflow-badge {
+    padding: 9px 12px;
+    border: 1px solid rgba(158, 206, 225, 0.2);
+    border-radius: 11px;
+    background: rgba(5, 17, 30, 0.24);
+    color: #bfd7e7;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+}
+#hero .hero-description {
+    max-width: 880px;
+    margin: 16px 0 0 56px;
+    color: #bdccdc;
+    font-size: 0.9rem;
+    line-height: 1.6;
+}
+#intro-strip {
+    margin: -2px 1px 0 !important;
+    color: #68788d !important;
+    font-size: 0.86rem;
+}
+#workspace {
+    display: grid !important;
+    grid-template-columns: minmax(320px, 0.82fr) minmax(0, 1.18fr);
+    align-items: start !important;
+    gap: 18px !important;
+}
+#workspace > div {
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    flex: initial !important;
+}
+.surface {
+    min-width: 0 !important;
+    padding: 21px !important;
+    border: 1px solid #dce5ef !important;
+    border-radius: 17px !important;
+    background: #ffffff !important;
+    box-shadow: 0 7px 22px rgba(22, 43, 68, 0.045) !important;
+}
+.panel-heading {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    margin: 0 0 16px;
+}
+.panel-heading h2 {
+    margin: 0 !important;
+    color: #1b2c42 !important;
+    font-size: 1.08rem !important;
+    font-weight: 740 !important;
+    letter-spacing: -0.02em;
+}
+.panel-heading p {
+    margin: 3px 0 0 !important;
+    color: #728198 !important;
+    font-size: 0.8rem;
+    line-height: 1.45;
+}
+.step-number {
+    display: inline-flex;
+    width: 29px;
+    height: 29px;
+    flex: 0 0 29px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9px;
+    background: #eaf7f6;
+    color: #087e79;
+    font-size: 0.72rem;
+    font-weight: 800;
+}
+#workspace label {
+    color: #29394e;
+    font-weight: 620;
+}
+#source-audio,
+#output-audio {
+    overflow: hidden;
+    border: 1px solid #e1e8f0 !important;
+    border-radius: 13px !important;
+    background: #fbfcfe !important;
+}
+#slider-row {
+    gap: 10px !important;
+}
+#settings-accordion,
+#ai-accordion,
+#compare-accordion,
+#analysis-accordion,
+#history-accordion {
+    overflow: hidden;
+    border: 1px solid #e1e8f0 !important;
+    border-radius: 13px !important;
+    background: #fbfcfe !important;
+}
+#settings-accordion > div,
+#ai-accordion > div,
+#compare-accordion > div,
+#analysis-accordion > div,
+#history-accordion > div {
+    padding-right: 13px;
+    padding-left: 13px;
+}
+.small-note {
+    color: #718096 !important;
+    font-size: 0.8rem !important;
+    line-height: 1.5 !important;
+}
+.device-note {
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: #f1f6fa;
+    color: #52647b !important;
+    font-size: 0.8rem !important;
+}
+#process-btn,
+#cancel-btn,
+#analyze-btn {
+    width: 100% !important;
+}
+#process-btn button,
+#cancel-btn button,
+#analyze-btn button {
+    min-height: 44px !important;
+    border-radius: 10px !important;
+    font-weight: 700 !important;
+}
+#process-btn button {
+    box-shadow: 0 5px 12px rgba(8, 126, 121, 0.16) !important;
+}
+#cancel-btn button {
+    border-color: #ecd9d9 !important;
+    background: #fff9f9 !important;
+    color: #914a4a !important;
+}
+#report-box textarea,
+#analysis-report textarea,
+#history-box textarea {
+    border-radius: 10px !important;
+    background: #f8fafc !important;
+    color: #2b3b50 !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace !important;
+    font-size: 0.82rem !important;
+    line-height: 1.6 !important;
+}
+#app-footer {
+    padding: 12px 2px 0;
+    border-top: 1px solid #dce5ef;
+    color: #718096;
+    font-size: 0.8rem;
+}
+#app-footer a {
+    color: #087e79;
+    font-weight: 650;
+    text-decoration: none;
+}
+#app-footer a:hover {
+    text-decoration: underline;
+}
+@media (max-width: 900px) {
+    #workspace {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+@media (max-width: 560px) {
+    #app-shell {
+        padding: 12px 10px 26px !important;
+        gap: 12px !important;
+    }
+    #hero .hero-inner {
+        padding: 19px 17px;
+    }
+    #hero .hero-topline {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+    #hero .hero-description {
+        margin: 13px 0 0;
+    }
+    #workspace .surface {
+        padding: 15px !important;
+    }
+    #slider-row {
+        display: grid !important;
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+"""
 
-        btn_analyze.click(run_analysis, inputs=[audio_in, hf_start],
-                          outputs=[analysis_plot, analysis_report, comb_freq])
-        btn_process.click(
-            js=(
-                "() => { "
-                "const reset = (root) => { "
-                "root.querySelectorAll('audio, video').forEach((a) => { "
-                "try { a.pause(); a.currentTime = 0; } catch (e) {} "
-                "}); "
-                "root.querySelectorAll('*').forEach((el) => { "
-                "if (el.shadowRoot) reset(el.shadowRoot); "
-                "}); "
-                "}; "
-                "reset(document); "
-                "}"
-            ),
-        )
-        btn_process.click(
-            run_processing,
-            inputs=[audio_in, strength, hf_start, comb_freq,
-                    neural_on, model_name, residual_pct,
-                    use_comb, use_unfreeze, use_transient,
-                    use_bandlimit, use_echo_guard, use_demi],
-            outputs=[audio_out, compare_plot, process_report,
-                     history_box, btn_process, btn_analyze,
-                     btn_cancel],
-        )
-        btn_cancel.click(cancel_run, outputs=[process_report])
-        gr.Markdown(
-            f"<div style=\"margin-top: 0px; padding-top: 6px; "
-            f"border-top: 1px solid var(--border-color-primary);\">"
-            f"v{__version__} · by <b>{AUTHOR}</b> · "
-            f"<a href=\"{GITHUB_URL}\">GitHub</a> · "
-            f"<a href=\"{DONATE_URL}\">☕ Support</a></div>"
-        )
+APP_THEME = gr.themes.Soft(
+    primary_hue="cyan",
+    secondary_hue="blue",
+    neutral_hue="slate",
+)
+
+
+def build():
+    with gr.Blocks(
+        title=f"{TITLE} v{__version__}",
+        fill_width=True,
+    ) as demo:
+        with gr.Column(elem_id="app-shell"):
+            gr.HTML(
+                f"""
+                <header class="hero-inner">
+                    <div class="hero-topline">
+                        <div class="brand">
+                            <div class="brand-mark">R</div>
+                            <div>
+                                <p class="eyebrow">Audio restoration workspace</p>
+                                <div class="title-line">
+                                    <h1>{TITLE}</h1>
+                                    <span class="version-badge">v{__version__}</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="workflow-badge">DSP CLEANUP &nbsp;·&nbsp; AI OPTIONAL</div>
+                    </div>
+                    <p class="hero-description">{SUBTITLE}</p>
+                </header>
+                """,
+                elem_id="hero",
+            )
+            gr.Markdown(
+                "Your original file stays untouched. Each cleanup starts from the source audio.",
+                elem_id="intro-strip",
+            )
+            with gr.Row(elem_id="workspace", equal_height=False):
+                with gr.Column(
+                    scale=5,
+                    min_width=320,
+                    elem_classes=["surface", "source-panel"],
+                ):
+                    gr.HTML(
+                        "<div class='panel-heading'>"
+                        "<span class='step-number'>01</span>"
+                        "<div><h2>Source &amp; settings</h2>"
+                        "<p>Load a track and choose how it should be treated.</p></div>"
+                        "</div>"
+                    )
+                    audio_in = gr.Audio(
+                        label="Source audio",
+                        type="filepath",
+                        elem_id="source-audio",
+                    )
+                    with gr.Row(elem_id="slider-row"):
+                        strength = gr.Slider(
+                            0,
+                            100,
+                            value=60,
+                            step=5,
+                            label="Strength",
+                        )
+                        hf_start = gr.Slider(
+                            2000,
+                            8000,
+                            value=4000,
+                            step=500,
+                            label="Artifact band start (Hz)",
+                        )
+                    comb_freq = gr.Number(
+                        value=75.0,
+                        precision=1,
+                        label="Codec frame rate (Hz) · 75 EnCodec / 50 SoundStream",
+                    )
+                    with gr.Accordion(
+                        "DSP stages · all enabled by default",
+                        open=False,
+                        elem_id="settings-accordion",
+                    ):
+                        gr.Markdown(
+                            "Turn off individual stages when they do not suit the material.",
+                            elem_classes="small-note",
+                        )
+                        with gr.Row():
+                            with gr.Column():
+                                use_comb = gr.Checkbox(
+                                    value=True,
+                                    label="Comb-ripple suppression",
+                                )
+                                use_unfreeze = gr.Checkbox(
+                                    value=True,
+                                    label="Frozen-noise cleanup",
+                                )
+                                use_echo_guard = gr.Checkbox(
+                                    value=True,
+                                    label="Pre-echo guard",
+                                )
+                            with gr.Column():
+                                use_transient = gr.Checkbox(
+                                    value=True,
+                                    label="Transient restoration",
+                                )
+                                use_demi = gr.Checkbox(
+                                    value=True,
+                                    label="De-metal adaptive gate",
+                                )
+                                use_bandlimit = gr.Checkbox(
+                                    value=True,
+                                    label="Air-band roll-off",
+                                )
+                    with gr.Accordion(
+                        "Optional AI neural stage",
+                        open=False,
+                        elem_id="ai-accordion",
+                    ):
+                        gr.Markdown(
+                            "Demucs can improve final renders, but needs the optional "
+                            "torch, torchaudio, and demucs packages.",
+                            elem_classes="small-note",
+                        )
+                        neural_on = gr.Checkbox(
+                            value=False,
+                            label="Enable Demucs restoration",
+                        )
+                        gr.Markdown(
+                            _neural_device_line(),
+                            elem_classes="device-note",
+                        )
+                        model_name = gr.Dropdown(
+                            choices=["htdemucs", "htdemucs_ft"],
+                            value="htdemucs",
+                            label="Model · htdemucs faster / htdemucs_ft higher quality",
+                        )
+                        residual_pct = gr.Slider(
+                            0,
+                            100,
+                            value=30,
+                            step=5,
+                            label="Residual retention (%)",
+                        )
+                    btn_process = gr.Button(
+                        "Clean audio",
+                        variant="primary",
+                        elem_id="process-btn",
+                    )
+                    btn_cancel = gr.Button(
+                        "Cancel processing",
+                        variant="stop",
+                        interactive=False,
+                        elem_id="cancel-btn",
+                    )
+                with gr.Column(
+                    scale=7,
+                    min_width=420,
+                    elem_classes=["surface", "result-panel"],
+                ):
+                    gr.HTML(
+                        "<div class='panel-heading'>"
+                        "<span class='step-number'>02</span>"
+                        "<div><h2>Cleaned result</h2>"
+                        "<p>Listen to the render and check the before-and-after metrics.</p></div>"
+                        "</div>"
+                    )
+                    audio_out = gr.Audio(
+                        label="Processed audio",
+                        type="filepath",
+                        elem_id="output-audio",
+                    )
+                    process_report = gr.Textbox(
+                        label="Processing report",
+                        value="Run a cleanup to see the metrics here.",
+                        lines=6,
+                        interactive=False,
+                        elem_id="report-box",
+                    )
+                    with gr.Accordion(
+                        "Before / after spectrogram",
+                        open=False,
+                        elem_id="compare-accordion",
+                    ):
+                        compare_plot = gr.Plot(label="")
+            with gr.Accordion(
+                "Inspect source artifacts",
+                open=False,
+                elem_id="analysis-accordion",
+            ):
+                gr.Markdown(
+                    "Run a separate analysis to inspect detected codec artifacts. "
+                    "It is informational and does not change the cleanup settings.",
+                    elem_classes="small-note",
+                )
+                btn_analyze = gr.Button(
+                    "Analyze source",
+                    variant="secondary",
+                    elem_id="analyze-btn",
+                )
+                analysis_report = gr.Textbox(
+                    label="Artifact report",
+                    value="Analyze a source track to see the detected artifacts here.",
+                    lines=5,
+                    interactive=False,
+                    elem_id="analysis-report",
+                )
+                analysis_plot = gr.Plot(label="Input spectrogram")
+            with gr.Accordion(
+                "Recent processing runs",
+                open=False,
+                elem_id="history-accordion",
+            ):
+                history_box = gr.Textbox(
+                    label="Newest first · up to 12 runs",
+                    value="Your recent runs will appear here.",
+                    lines=6,
+                    interactive=False,
+                    elem_id="history-box",
+                )
+
+            btn_analyze.click(
+                run_analysis,
+                inputs=[audio_in, hf_start],
+                outputs=[analysis_plot, analysis_report, comb_freq],
+            )
+            btn_process.click(
+                js=(
+                    "() => { "
+                    "const reset = (root) => { "
+                    "root.querySelectorAll('audio, video').forEach((a) => { "
+                    "try { a.pause(); a.currentTime = 0; } catch (e) {} "
+                    "}); "
+                    "root.querySelectorAll('*').forEach((el) => { "
+                    "if (el.shadowRoot) reset(el.shadowRoot); "
+                    "}); "
+                    "}; "
+                    "reset(document); "
+                    "}"
+                ),
+            )
+            btn_process.click(
+                run_processing,
+                inputs=[
+                    audio_in,
+                    strength,
+                    hf_start,
+                    comb_freq,
+                    neural_on,
+                    model_name,
+                    residual_pct,
+                    use_comb,
+                    use_unfreeze,
+                    use_transient,
+                    use_bandlimit,
+                    use_echo_guard,
+                    use_demi,
+                ],
+                outputs=[
+                    audio_out,
+                    compare_plot,
+                    process_report,
+                    history_box,
+                    btn_process,
+                    btn_analyze,
+                    btn_cancel,
+                ],
+            )
+            btn_cancel.click(cancel_run, outputs=[process_report])
+            gr.HTML(
+                f"<footer>v{__version__} · by <b>{AUTHOR}</b> · "
+                f"<a href='{GITHUB_URL}' target='_blank' rel='noopener'>GitHub</a> · "
+                f"<a href='{DONATE_URL}' target='_blank' rel='noopener'>Support</a></footer>",
+                elem_id="app-footer",
+            )
     return demo
 
 
 def launch():
-    build().launch(inbrowser=True)
+    build().launch(inbrowser=True, theme=APP_THEME, css=APP_CSS)
 
 
 if __name__ == "__main__":
